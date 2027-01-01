@@ -4,6 +4,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const dgram = require('node:dgram');
 const { WebSocketServer, WebSocket } = require('ws');
 const QRCode = require('qrcode');
 const { QuizGame } = require('./src/game');
@@ -31,39 +32,93 @@ function sendJson(ws, payload) {
   }
 }
 
-function getLanUrls(port) {
+const VIRTUAL_INTERFACE = /(virtualbox|vbox|vmware|vmnet|hyper-v|vethernet|wsl|docker|loopback|tailscale|zerotier|wireguard|openvpn|tap-|tun\d|wintun|utun|bluetooth|npcap|hamachi|radmin|sangfor|easyconnect)/i;
+
+function getDefaultRouteAddress() {
+  return new Promise((resolve) => {
+    let socket;
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        socket?.close();
+      } catch {
+        /* ignore */
+      }
+      resolve(value);
+    };
+    const timer = setTimeout(() => finish(null), 400);
+    try {
+      socket = dgram.createSocket('udp4');
+      socket.on('error', () => finish(null));
+      socket.connect(80, '8.8.8.8', () => {
+        try {
+          const address = socket.address();
+          finish(address?.address && address.address !== '0.0.0.0' ? address.address : null);
+        } catch {
+          finish(null);
+        }
+      });
+    } catch {
+      finish(null);
+    }
+  });
+}
+
+function getLanUrls(port, preferredIp = null) {
   const urls = [];
-  for (const addresses of Object.values(os.networkInterfaces())) {
+  for (const [name, addresses] of Object.entries(os.networkInterfaces())) {
     for (const address of addresses ?? []) {
       if (address.family !== 'IPv4' || address.internal) continue;
       if (address.address.startsWith('169.254.')) continue;
-      urls.push({ address: address.address, url: `http://${address.address}:${port}` });
+      if (address.address.startsWith('0.')) continue;
+      urls.push({
+        address: address.address,
+        name,
+        virtual: VIRTUAL_INTERFACE.test(name || ''),
+        url: `http://${address.address}:${port}`,
+      });
     }
   }
-  const score = (ip) => {
-    if (ip.startsWith('192.168.')) return 0;
-    if (ip.startsWith('10.')) return 1;
-    if (/^172\.(1[6-9]|2\d|3[01])\./.test(ip)) return 2;
-    return 3;
+  const physical = urls.filter((entry) => !entry.virtual);
+  const candidates = physical.length ? physical : urls;
+  const score = (entry) => {
+    const ip = entry.address;
+    return ip.startsWith('192.168.') ? 0 : ip.startsWith('10.') ? 1 : /^172\.(1[6-9]|2\d|3[01])\./.test(ip) ? 2 : 3;
   };
-  return urls.sort((a, b) => score(a.address) - score(b.address));
+  return candidates.sort((a, b) => {
+    if (preferredIp) {
+      if (a.address === preferredIp && b.address !== preferredIp) return -1;
+      if (b.address === preferredIp && a.address !== preferredIp) return 1;
+    }
+    return score(a) - score(b);
+  });
 }
 
-async function buildJoinInfo(port) {
-  const lan = getLanUrls(port);
+async function buildJoinInfo(port, previous = null) {
+  const preferredIp = await getDefaultRouteAddress();
+  const lan = getLanUrls(port, preferredIp);
   const primaryUrl = lan[0]?.url ?? `http://localhost:${port}`;
   const playUrl = `${primaryUrl}/play`;
-  let qr = '';
-  try {
-    qr = await QRCode.toDataURL(playUrl, {
-      width: 380,
-      margin: 1,
-      color: { dark: '#0b1026', light: '#ffffff' },
-    });
-  } catch (error) {
-    console.warn('QR code generation failed:', error.message);
+  let qr = previous && previous.playUrl === playUrl ? previous.qr : '';
+  if (!qr) {
+    try {
+      qr = await QRCode.toDataURL(playUrl, {
+        width: 380,
+        margin: 1,
+        color: { dark: '#0b1026', light: '#ffffff' },
+      });
+    } catch (error) {
+      console.warn('QR code generation failed:', error.message);
+    }
   }
   return { playUrl, primaryUrl, urls: lan.map((entry) => entry.url), qr };
+}
+
+function joinInfoKey(info) {
+  return JSON.stringify([info.primaryUrl, info.urls]);
 }
 
 function sendFile(res, filePath) {
@@ -80,12 +135,36 @@ function sendFile(res, filePath) {
 }
 
 async function main() {
-  const joinInfo = await buildJoinInfo(PORT);
+  let joinInfo = await buildJoinInfo(PORT);
+  let joinInfoKeyValue = joinInfoKey(joinInfo);
+  let joinRefresh = null;
   const generator = new QuestionGenerator({ historyFile: HISTORY_FILE });
   const game = new QuizGame({ generateQuestions: (count) => generator.generate(count) });
   const hostClients = new Set();
   const playerSockets = new Map();
   let questionTimer = null;
+
+  async function refreshJoinInfo({ notify = true } = {}) {
+    if (joinRefresh) return joinRefresh;
+    joinRefresh = (async () => {
+      try {
+        const next = await buildJoinInfo(PORT, joinInfo);
+        const nextKey = joinInfoKey(next);
+        const changed = nextKey !== joinInfoKeyValue;
+        joinInfo = next;
+        joinInfoKeyValue = nextKey;
+        if (changed && notify && game.phase === 'lobby') broadcast();
+      } catch (error) {
+        console.warn('Network address refresh failed:', error.message);
+      }
+      return joinInfo;
+    })();
+    try {
+      return await joinRefresh;
+    } finally {
+      joinRefresh = null;
+    }
+  }
 
   function clearQuestionTimer() {
     if (questionTimer) {
@@ -153,6 +232,7 @@ async function main() {
     const initialState = game.hostState();
     if (initialState.phase === 'lobby') initialState.join = joinInfo;
     sendJson(ws, { type: 'state', state: initialState });
+    refreshJoinInfo();
 
     ws.on('message', (raw) => {
       let message;
@@ -190,6 +270,13 @@ async function main() {
         clearQuestionTimer();
         game.reset();
         broadcast();
+        refreshJoinInfo();
+      } else if (message.type === 'refresh-join') {
+        refreshJoinInfo().then(() => {
+          const fresh = game.hostState();
+          if (fresh.phase === 'lobby') fresh.join = joinInfo;
+          sendJson(ws, { type: 'state', state: fresh });
+        });
       }
     });
 
@@ -302,6 +389,12 @@ async function main() {
       console.log('No LAN address found: players may not be able to connect. Check your Wi-Fi.');
     }
     console.log('Phones must be on the same Wi-Fi network as this PC.');
+    console.log('Network changes are detected automatically; the host QR/URLs update on their own.');
+
+    const joinWatchTimer = setInterval(() => {
+      refreshJoinInfo();
+    }, 2500);
+    joinWatchTimer.unref?.();
   });
 }
 

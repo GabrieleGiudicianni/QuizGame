@@ -113,6 +113,15 @@ body.host {
   word-break: break-all;
 }
 
+.join-refresh {
+  margin-top: 0.85rem;
+}
+
+.btn.small {
+  padding: 0.5rem 1rem;
+  font-size: 0.85rem;
+}
+
 .players-card {
   grid-area: players;
   padding: 1.25rem 1.4rem;

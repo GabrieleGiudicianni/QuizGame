@@ -235,6 +235,7 @@
             <p class="join-url">${escapeHtml(join.playUrl || '')}</p>
             <p class="hint">Stessa rete Wi-Fi di questo PC · poi scegli un nickname</p>
             ${altUrls.length ? `<p class="alt-urls">Altri indirizzi: ${altUrls.map((url) => escapeHtml(url)).join(' · ')}</p>` : ''}
+            <button class="btn ghost small join-refresh" data-action="refresh-join">Aggiorna indirizzi di rete</button>
           </div>
         </section>
         <section class="players-card card">
@@ -469,6 +470,9 @@
       send({ type: 'next' });
     } else if (action === 'reset') {
       send({ type: 'reset' });
+    } else if (action === 'refresh-join') {
+      send({ type: 'refresh-join' });
+      showToast('Ricontrollo gli indirizzi di rete…');
     }
   });
 

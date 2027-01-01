@@ -87,7 +87,8 @@ Per aggiungere nuovi tipi di domanda si modificano `src/generator-families.js` (
 - Node.js 20 o superiore.
 - PC e telefoni devono essere sulla **stessa rete Wi-Fi**.
 - Al primo avvio Windows può chiedere di autorizzare Node.js nel firewall: consenti l'accesso alle **reti private**, altrimenti i telefoni non raggiungono il PC.
-- Se compaiono più indirizzi, la pagina host mostra quello principale e gli eventuali alternativi (VPN o schede virtuali possono crearne di extra). Scegli l'IP della rete Wi-Fi.
+- La pagina host mostra l'indirizzo principale e gli eventuali alternativi. Gli indirizzi vengono ricalcolati automaticamente ogni pochi secondi (e con il pulsante **Aggiorna indirizzi di rete**): passando da una Wi-Fi a un hotspot il QR si aggiorna da solo, senza riavviare il server. Le schede virtuali (VirtualBox, VMware, WSL, Docker, VPN) vengono ignorate e ha priorità l'interfaccia della rotta di default.
+- Se i telefoni non caricano nulla, controlla che il firewall di Windows (o dell'antivirus) consenta `node.exe`/porta 3000 sia su reti **pubbliche** sia su reti **private**.
 - Per usare un'altra porta: `PORT=3000` (PowerShell: `$env:PORT=3001; npm start`).
 
 ## Sviluppo e test
